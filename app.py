@@ -1,7 +1,8 @@
-"""웨딩사진 스마트 셀렉 · 포트폴리오용 V2 (YuNet + 설명 가능한 추천/검증)."""
+"""웨딩사진 스마트 셀렉 V3 · 감성별 추천과 항목별 채점."""
 import csv
 import json
 import insta
+import wedding_score as ws
 import hashlib
 import io
 import time
@@ -78,7 +79,7 @@ def make_hash(image):
     return sum(int(v) << i for i, v in enumerate(bits))
 
 
-def inspect_image(name, raw):
+def inspect_image(name, raw, engine=None):
     with Image.open(io.BytesIO(raw)) as source:
         im = ImageOps.exif_transpose(source).convert("RGB")
         im.thumbnail((1000, 1000))
@@ -101,6 +102,7 @@ def inspect_image(name, raw):
         "image_shape": (h, w),
         "hash": make_hash(im),
         **insta.features(rgb, boxes),
+        **(engine.measure(rgb, gray, boxes) if engine else {}),
     }
 
 
@@ -150,7 +152,7 @@ def csv_bytes(rows):
     fields = ["filename", "score", "face_count", "face_confidence",
               "focus", "brightness", "contrast", "reason", "result", "human_label"]
     if rows and "style_score" in rows[0]:
-        fields.extend(["preset", "style_score", "quality", "representative"])
+        fields.extend(["preset", "style_score", "quality", "representative", "판정", *ws.CAPS, *ws.FIELDS])
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for item in rows:
@@ -223,14 +225,14 @@ def batch_error(files):
 
 
 def main():
-    st.set_page_config(page_title="웨딩사진 스마트 셀렉 | Portfolio V2", page_icon="💍", layout="wide")
+    st.set_page_config(page_title="웨딩사진 스마트 셀렉 | Wedding V3", page_icon="💍", layout="wide")
     st.title("💍 웨딩사진 스마트 셀렉 · 웹 데모")
     st.caption("프로젝트 데모 · 테스트 버전 / 다량의 웨딩사진 일괄 처리를 지원하는 상용 서비스가 아닙니다.")
     st.caption("YuNet 얼굴 위치 시각화 · 목적별 규칙 점수 · 추천 근거 · 사용자 평가")
-    st.info("사전학습 YuNet은 얼굴의 위치를 감지합니다. 눈 감음, 감정, 인물의 관계 또는 사진의 예술성은 판단하지 않습니다.")
+    st.caption("인스타 감성은 얼굴과 관절 위치를 분석합니다. 표정과 자세는 추정치로 표시합니다.")
     left, middle, right = st.columns(3)
     with left:
-        mode = st.selectbox("선별 목적", ["인물 중심", "분위기 중심", "인스타 감성"])
+        mode = st.selectbox("선별 목적", ["인스타 감성", "인물 중심", "분위기 중심"])
     with middle:
         number = st.number_input("추천 사진 수", min_value=1, max_value=150, value=20)
     mix = None
@@ -254,7 +256,16 @@ def main():
                 st.info("참고 사진 또는 저장한 프로필을 넣어주세요.")
                 return
             st.caption(f"등록한 참고 패턴 {len(bank)}개")
-        st.caption("스타일 80% + 기술 품질 20% · 유사 그룹당 최대 한 장")
+        if preset != "내 참고 사진" and st.checkbox("참고 사진도 함께 반영하기 (5점)"):
+            bank = profile()
+            if bank is None:
+                return
+        st.markdown("**인물 35점　·　감성 30점　·　구도 20점　·　품질 15점**")
+        with st.expander("세부 배점과 예외 처리"):
+            for category, weights in ws.CAPS.items():
+                st.write(category + "　" + " · ".join(f"{k} {v}점" for k,v in weights.items()))
+            st.caption("표정은 입 모양의 균형, 포즈는 어깨·골반 위치와 두 인물 간 거리, 가림은 얼굴과 관절의 경계 접근으로 추정합니다. 측정할 수 없는 항목은 같은 영역 내에서 환산합니다. 영역 전체가 비면 남은 영역으로 100점 환산합니다.")
+            st.caption("키스·실루엣·뒷모습으로 추정한 사진은 얼굴 항목을 제외합니다. 실루엣 추정 시 노출도 제외합니다. 유사 그룹당 최대 한 장을 고릅니다.")
         st.subheader("02  추천받을 웨딩 사진")
     else:
         with right:
@@ -275,6 +286,17 @@ def main():
         st.error(error)
         return
     raw = {f.name: f for f in files}
+    engine = None
+    if instagram:
+        manual = set(st.multiselect("눈 감은 연출·키스·뒷모습 등 얼굴 평가에서 제외할 사진 (선택)", list(raw)))
+        try:
+            if "_landmarks_v3" not in st.session_state:
+                with st.spinner("얼굴·자세 모델 준비 중"):
+                    st.session_state["_landmarks_v3"] = ws.Landmarks()
+            engine = st.session_state["_landmarks_v3"]
+        except Exception as exc:
+            st.error(f"얼굴·자세 모델을 시작할 수 없습니다. requirements.txt 설치와 인터넷 연결을 확인하세요. {exc}")
+            return
     records, problems = [], []
     t0 = time.perf_counter()
     local_cache = st.session_state.setdefault("_session_metadata", {})
@@ -285,23 +307,25 @@ def main():
             upload_id = getattr(upload, "file_id", None)
             if not upload_id:
                 upload_id = hashlib.sha256(upload.getvalue()).hexdigest()
-            cache_key = ("presets-v2", filename, upload_id)
+            cache_key = ("score-v3", instagram, filename, upload_id)
             active.add(cache_key)
             if cache_key not in local_cache:
-                local_cache[cache_key] = inspect_image(filename, upload.getvalue())
+                local_cache[cache_key] = inspect_image(filename, upload.getvalue(), engine)
             item = dict(local_cache[cache_key])
-            item["score"], _ = score_photo(item["focus"], item["brightness"], item["contrast"],
-                                             item["boxes"], item["image_shape"], mode)
             item["reason"] = reasons(item)
             if instagram:
-                item["quality"] = item["score"]
-            if instagram and mix is None:
-                item["preset"] = preset
-                item["style_score"] = (item["presets"][preset] if bank is None
-                                       else round(insta.match(item["style"], bank), 2))
-                item["score"] = round(.8*item["style_score"] + .2*item["quality"], 2)
-                item["reason"] = (f"{preset} {item['style_score']} · 품질 {item['quality']} · "
-                                  + item["reason"])
+                reference = None
+                if bank is not None:
+                    reference = insta.match(item["style"], bank)/100
+                    item["reference_color"] = insta.match(item["style"][:9], bank[:,:9])/100
+                names = list(insta.PRESETS) if mix is not None else [preset]
+                item["cards"] = {name:ws.calculate(item, name, reference, filename in manual)
+                                 for name in names}
+                if mix is None:
+                    item.update(item["cards"][preset], preset=preset)
+            else:
+                item["score"], _ = score_photo(item["focus"], item["brightness"], item["contrast"],
+                                                item["boxes"], item["image_shape"], mode)
             records.append(item)
         except Exception as error:
             problems.append(f"{filename}: {type(error).__name__}: {error}")
@@ -318,14 +342,13 @@ def main():
     if instagram:
         if mix is not None:
             ranked, chosen = insta.pick_mix(records, int(number), strength, mix)
-            for row in ranked:
-                row["reason"] = (f"{row['preset']} {row['style_score']} · 품질 {row['quality']} · "
-                                 + row["reason"])
             st.markdown(f"**실제 추천 {len(chosen)}장**")
             st.write("　·　".join(f"{name} {sum(r['preset']==name for r in chosen)}장"
                                 for name, ratio in zip(insta.PRESETS, mix) if ratio))
         else:
             ranked, chosen = insta.pick(records, int(number), strength)
+        for row in ranked:
+            row["reason"] = " · ".join(filter(None, [row["preset"], row["판정"], row["reason"]]))
         hidden = sum(r["result"] == "유사 후보(검토)" for r in ranked)
         st.caption(f"비슷한 사진 {hidden}장 제외 · 그룹이 적으면 요청한 수보다 적게 추천합니다.")
     else:
@@ -348,6 +371,7 @@ def main():
             st.caption(f"{item['filename']} | {item['score']}/100점 | 감지 {item['face_count']}명")
             st.caption(item["reason"])
             if instagram:
+                st.caption(" · ".join(f"{k} {item[k] if item[k] is not None else '—'}" for k in ws.CAPS))
                 others = [r for r in ranked if r["representative"] == item["filename"]
                           and r is not item]
                 if others:
@@ -364,6 +388,11 @@ def main():
     with st.expander("🔎 YuNet 얼굴 위치/신뢰도 확인", expanded=True):
         target = st.selectbox("검토할 사진", [row["filename"] for row in ranked])
         item = next(row for row in ranked if row["filename"] == target)
+        if instagram:
+            st.caption("세부 점수는 환산 전입니다. 빈칸은 미측정 또는 평가 제외입니다.")
+            st.table(pd.DataFrame([{"영역":k, "항목":field, "배점":cap,
+                                    "점수":item[field] if item[field] is not None else "—"}
+                                   for k,weights in ws.CAPS.items() for field,cap in weights.items()]).astype(str))
         st.image(overlay(raw[target].getvalue(), item["boxes"]), use_container_width=False,
                  caption=f"표시된 초록색 상자가 얼굴 검출 위치입니다. 검출 {item['face_count']}명, 최대 신뢰도 {item['face_confidence']:.3f}")
         st.warning("검출된 사람 수가 아니라 '검출된 얼굴 영역 수'입니다. 오탐과 미검출은 직접 확인해야 합니다.")
@@ -373,7 +402,9 @@ def main():
                              ["filename", "score", "face_count", "face_confidence", "focus",
                               "brightness", "contrast", "reason", "result"]} for row in ranked])
     if instagram:
-        display["감성"] = [r["preset"] for r in ranked]
+        display["스타일"] = [r["preset"] for r in ranked]
+        for k in [*ws.CAPS, "판정"]:
+            display[k] = [r[k] for r in ranked]
         display["그룹 대표"] = [r["representative"] for r in ranked]
     st.dataframe(display, use_container_width=True, hide_index=True)
 
@@ -415,13 +446,13 @@ def main():
                     prior_selected = set(prior.loc[prior["result"] == "추천", "filename"].astype(str))
                     new_selected = {row["filename"] for row in chosen}
                     overlap = len(prior_selected & new_selected)
-                    st.write(f"기존 추천 {len(prior_selected)}장 / V2 추천 {len(new_selected)}장 / 공통 {overlap}장")
+                    st.write(f"기존 추천 {len(prior_selected)}장 / 현재 추천 {len(new_selected)}장 / 공통 {overlap}장")
                     if reviewed == len(records):
                         good = {name for name, label in labels.items() if label == "우수"}
                         old_known = prior_selected & set(labels)
                         old_prec = (len(old_known & good) / len(old_known)) if old_known else 0.0
                         new_prec = (len(new_selected & good) / len(new_selected)) if new_selected else 0.0
-                        st.write(f"기존 Precision@K: {old_prec:.1%} → V2 Precision@K: {new_prec:.1%}")
+                        st.write(f"기존 Precision@K: {old_prec:.1%} → 현재 Precision@K: {new_prec:.1%}")
                         st.caption("같은 이미지 집합·추천 장수·사용자 라벨로 평가했는지 반드시 확인하세요.")
             except Exception as error:
                 st.error(f"기존 CSV를 읽지 못했습니다: {error}")
