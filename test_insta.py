@@ -32,3 +32,20 @@ class TestInsta(unittest.TestCase):
         for invalid in [[], [[1]], [[float('nan')]*26], [[0]*26]*51]:
             with self.assertRaises(ValueError):
                 insta.fit(invalid)
+
+    def test_preset_rankings(self):
+        def scores(low, high, tint=(0, 0, 0)):
+            ramp = np.linspace(low, high, 128)[None, :, None]
+            rgb = np.broadcast_to(ramp + tint, (128, 128, 3)).astype(np.uint8)
+            return insta.features(rgb, [])['presets']
+
+        light = scores(130, 250)
+        dark = scores(0, 180)
+        warm = scores(55, 185, (22, 0, -18))
+        cold = scores(55, 185, (-18, 0, 22))
+        green = scores(95, 220, (-30, 10, -35))
+        self.assertEqual(set(light), set(insta.PRESETS))
+        for name, yes, no in [('화이트톤 청순', light, dark), ('필름·빈티지', warm, cold),
+                              ('호텔 웨딩', warm, cold), ('자연광 야외', green, dark),
+                              ('시네마틱', dark, light), ('흑백 화보', dark, warm)]:
+            self.assertGreater(yes[name], no[name], name)
