@@ -9,7 +9,7 @@ import hashlib as _model_hashlib
 import tempfile
 import urllib.request
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 import cv2
 import numpy as np
@@ -208,6 +208,20 @@ def mix_panel(count):
     return weights
 
 
+MAX_CANDIDATES = 500
+MAX_BATCH_MIB = 2048
+
+
+def batch_error(files):
+    if len(files) > MAX_CANDIDATES:
+        return f"{len(files)}장을 선택했습니다. 최대 {MAX_CANDIDATES}장까지 올려주세요."
+    if len({f.name for f in files}) != len(files):
+        return "같은 이름의 사진이 있습니다. 파일명을 다르게 지정해주세요."
+    if sum(f.size for f in files) > MAX_BATCH_MIB * 1024**2:
+        return f"사진 전체 용량이 {MAX_BATCH_MIB:,}MiB를 넘습니다. 나누어 올려주세요."
+    return None
+
+
 def main():
     st.set_page_config(page_title="웨딩사진 스마트 셀렉 | Portfolio V2", page_icon="💍", layout="wide")
     st.title("💍 웨딩사진 스마트 셀렉 · 웹 데모")
@@ -249,31 +263,32 @@ def main():
         threshold = st.slider("유사도 임계값(중복 제외 선택 시 적용)", 0, 16, 4)
     st.caption("웹 데모: 사진은 분석을 위해 Streamlit 서버로 전송되며, 별도 데이터베이스나 디스크에 저장하는 기능은 없습니다. 실제 인물 사진은 당사자 동의를 받은 경우에만 업로드하세요.")
     files = st.file_uploader(
-        "사진 업로드(JPG/PNG/WEBP) — 한 번에 50장까지",
+        f"사진 업로드(JPG/PNG/WEBP) — 최대 {MAX_CANDIDATES}장 · 합계 {MAX_BATCH_MIB:,}MiB 이하",
         type=["jpg", "jpeg", "png", "webp"],
         accept_multiple_files=True,
     )
     if not files:
         st.info("직접 사진을 업로드하면 분석을 시작합니다. 개인 소유·사용 동의를 받은 사진만 사용해주세요.")
         return
-    if len(files) > 50 or len({f.name for f in files}) != len(files):
-        st.error("클라우드 데모는 한 번에 50장 이하, 파일명 중복 없이 업로드해주세요.")
+    error = batch_error(files)
+    if error:
+        st.error(error)
         return
-    if sum(f.size for f in files) > 100 * 1024 * 1024:
-        st.error("클라우드 데모는 총 100MB 이하의 파일만 지원합니다.")
-        return
-    raw = {f.name: f.getvalue() for f in files}
+    raw = {f.name: f for f in files}
     records, problems = [], []
     t0 = time.perf_counter()
     local_cache = st.session_state.setdefault("_session_metadata", {})
-    # Analysis metadata is cached only inside this visitor's own browser session.
-    if len(local_cache) > 100:
-        local_cache.clear()
-    for filename, data in raw.items():
+    active = set()
+    progress = st.progress(0, text=f"사진 분석 준비 중 · {len(files)}장")
+    for index, (filename, upload) in enumerate(raw.items(), 1):
         try:
-            cache_key = ("presets-v1", filename, hashlib.sha256(data).hexdigest())
+            upload_id = getattr(upload, "file_id", None)
+            if not upload_id:
+                upload_id = hashlib.sha256(upload.getvalue()).hexdigest()
+            cache_key = ("presets-v2", filename, upload_id)
+            active.add(cache_key)
             if cache_key not in local_cache:
-                local_cache[cache_key] = inspect_image(filename, data)
+                local_cache[cache_key] = inspect_image(filename, upload.getvalue())
             item = dict(local_cache[cache_key])
             item["score"], _ = score_photo(item["focus"], item["brightness"], item["contrast"],
                                              item["boxes"], item["image_shape"], mode)
@@ -290,6 +305,11 @@ def main():
             records.append(item)
         except Exception as error:
             problems.append(f"{filename}: {type(error).__name__}: {error}")
+        if index % 5 == 0 or index == len(files):
+            progress.progress(index / len(files), text=f"사진 분석 {index} / {len(files)}장")
+    for key in local_cache.keys() - active:
+        del local_cache[key]
+    progress.empty()
     elapsed = time.perf_counter() - t0
     if problems:
         st.error("분석 실패: " + " | ".join(problems[:3]))
@@ -317,10 +337,14 @@ def main():
     d.metric("이번 실행 경과", f"{elapsed:.1f}초", help="캐시 이용 여부에 따라 달라지는 화면 처리시간")
 
     st.subheader("추천 사진 · 점수와 판단 근거")
+    page = 1
+    if len(chosen) > 24:
+        page = st.selectbox("추천 사진 페이지", range(1, (len(chosen)+23)//24 + 1),
+                            format_func=lambda n: f"{(n-1)*24+1}~{min(n*24,len(chosen))}장 / 전체 {len(chosen)}장")
     tiles = st.columns(4)
-    for idx, item in enumerate(chosen):
+    for idx, item in enumerate(chosen[24*(page-1):24*page]):
         with tiles[idx % 4]:
-            st.image(raw[item["filename"]], use_container_width=True)
+            st.image(raw[item["filename"]].getvalue(), use_container_width=True)
             st.caption(f"{item['filename']} | {item['score']}/100점 | 감지 {item['face_count']}명")
             st.caption(item["reason"])
             if instagram:
@@ -328,14 +352,19 @@ def main():
                           and r is not item]
                 if others:
                     with st.expander(f"비슷한 사진 {len(others)}장 비교"):
+                        if len(others) > 8:
+                            start = st.selectbox("비슷한 사진 범위", range(0, len(others), 8),
+                                                 format_func=lambda n: f"{n+1}장부터 보기",
+                                                 key="similar_"+item["filename"])
+                            others = others[start:start+8]
                         for row in others:
-                            st.image(raw[row["filename"]], use_container_width=True,
+                            st.image(raw[row["filename"]].getvalue(), use_container_width=True,
                                      caption=f"{row['filename']} · {row['score']}점")
 
     with st.expander("🔎 YuNet 얼굴 위치/신뢰도 확인", expanded=True):
         target = st.selectbox("검토할 사진", [row["filename"] for row in ranked])
         item = next(row for row in ranked if row["filename"] == target)
-        st.image(overlay(raw[target], item["boxes"]), use_container_width=False,
+        st.image(overlay(raw[target].getvalue(), item["boxes"]), use_container_width=False,
                  caption=f"표시된 초록색 상자가 얼굴 검출 위치입니다. 검출 {item['face_count']}명, 최대 신뢰도 {item['face_confidence']:.3f}")
         st.warning("검출된 사람 수가 아니라 '검출된 얼굴 영역 수'입니다. 오탐과 미검출은 직접 확인해야 합니다.")
 
@@ -400,9 +429,9 @@ def main():
     report = csv_bytes(ranked)
     st.download_button("📄 분석·평가 CSV 다운로드", report, "portfolio_photo_report.csv", "text/csv")
     archive = io.BytesIO()
-    with ZipFile(archive, "w", ZIP_DEFLATED) as z:
+    with ZipFile(archive, "w", ZIP_STORED) as z:
         for position, row in enumerate(chosen, 1):
-            z.writestr(f"selected/{position:03d}_{row['filename']}", raw[row["filename"]])
+            z.writestr(f"selected/{position:03d}_{row['filename']}", raw[row["filename"]].getvalue())
         z.writestr("portfolio_photo_report.csv", report)
     st.download_button("🗂️ 추천 사진 ZIP 다운로드", archive.getvalue(),
                        "portfolio_selected_photos.zip", "application/zip")
