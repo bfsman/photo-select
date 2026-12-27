@@ -150,7 +150,7 @@ def csv_bytes(rows):
     fields = ["filename", "score", "face_count", "face_confidence",
               "focus", "brightness", "contrast", "reason", "result", "human_label"]
     if rows and "style_score" in rows[0]:
-        fields.extend(["style_score", "quality", "representative"])
+        fields.extend(["preset", "style_score", "quality", "representative"])
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for item in rows:
@@ -213,12 +213,19 @@ def main():
         with right:
             strength = ["약하게", "보통", "강하게"].index(
                 st.selectbox("비슷한 구도 제외", ["약하게", "보통", "강하게"], index=1))
-        st.subheader("01  원하는 스타일 학습")
-        bank = profile()
-        if bank is None:
-            st.info("참고 사진이나 저장된 프로필을 넣으면 후보 사진을 선택할 수 있습니다.")
-            return
-        st.caption(f"참고 패턴 {len(bank)}개 · 색감, 명암, 구도 일치도 80% + 기술 품질 20% · 유사 그룹당 최대 한 장")
+        st.subheader("01  원하는 감성 선택")
+        preset = st.radio("스타일", [*insta.PRESETS, "내 참고 사진"], horizontal=True)
+        bank = None
+        if preset in insta.PRESETS:
+            st.caption(insta.PRESETS[preset] + "을 기준으로 고릅니다. 촬영 장소를 판별하거나 사진을 보정하지 않습니다.")
+            st.caption("색감과 구도를 비교하는 실험용 설정입니다. 인스타 게시물로 학습한 모델이 아닙니다.")
+        else:
+            bank = profile()
+            if bank is None:
+                st.info("참고 사진 또는 저장한 프로필을 넣어주세요.")
+                return
+            st.caption(f"등록한 참고 패턴 {len(bank)}개")
+        st.caption("스타일 80% + 기술 품질 20% · 유사 그룹당 최대 한 장")
         st.subheader("02  추천받을 웨딩 사진")
     else:
         with right:
@@ -249,7 +256,7 @@ def main():
         local_cache.clear()
     for filename, data in raw.items():
         try:
-            cache_key = (filename, hashlib.sha256(data).hexdigest())
+            cache_key = ("presets-v1", filename, hashlib.sha256(data).hexdigest())
             if cache_key not in local_cache:
                 local_cache[cache_key] = inspect_image(filename, data)
             item = dict(local_cache[cache_key])
@@ -258,9 +265,11 @@ def main():
             item["reason"] = reasons(item)
             if instagram:
                 item["quality"] = item["score"]
-                item["style_score"] = round(insta.match(item["style"], bank), 2)
+                item["preset"] = preset
+                item["style_score"] = (item["presets"][preset] if bank is None
+                                       else round(insta.match(item["style"], bank), 2))
                 item["score"] = round(.8*item["style_score"] + .2*item["quality"], 2)
-                item["reason"] = (f"스타일 {item['style_score']} · 품질 {item['quality']} · "
+                item["reason"] = (f"{preset} {item['style_score']} · 품질 {item['quality']} · "
                                   + item["reason"])
             records.append(item)
         except Exception as error:
