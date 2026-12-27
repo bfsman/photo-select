@@ -15,7 +15,7 @@ This project ranks photo candidates using manually designed sharpness, exposure,
 No model binary is committed. On first analysis, the app downloads the official MIT-licensed OpenCV Zoo YuNet 2023mar model to a temporary file and verifies its SHA-256 digest. Internet connectivity is needed for the initial download.
 
 ## Safety and limitations
-- This is a proof-of-concept, not a production photo processing service. Max 50 photos and 100MB per batch (references and candidates separately).
+- This is a proof-of-concept, not a production photo processing service. Up to 500 candidate photos (2 GiB total, unique filenames). Reference photos remain limited to 50 (100 MiB total). Available RAM and hosting limits may reduce the practical size.
 - Uploading photos sends them to the Streamlit backend for analysis. Don't upload other people's photos without permission.
 - The app itself doesn't write uploaded images to a database or disk. Cloud hosting privacy, uptime, authentication and data handling must be evaluated before collecting real customer data.
 - Face-count matching previously measured on a limited synthetic dataset (Haar 7/19, YuNet 17/19) does not imply performance on arbitrary real wedding photos.
