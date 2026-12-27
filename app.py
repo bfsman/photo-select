@@ -1,5 +1,7 @@
 """웨딩사진 스마트 셀렉 · 포트폴리오용 V2 (YuNet + 설명 가능한 추천/검증)."""
 import csv
+import json
+import insta
 import hashlib
 import io
 import time
@@ -98,6 +100,7 @@ def inspect_image(name, raw):
         "boxes": boxes,
         "image_shape": (h, w),
         "hash": make_hash(im),
+        **insta.features(rgb, boxes),
     }
 
 
@@ -146,11 +149,52 @@ def csv_bytes(rows):
     output = io.StringIO()
     fields = ["filename", "score", "face_count", "face_confidence",
               "focus", "brightness", "contrast", "reason", "result", "human_label"]
+    if rows and "style_score" in rows[0]:
+        fields.extend(["style_score", "quality", "representative"])
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for item in rows:
         writer.writerow({key: item.get(key, "") for key in fields})
     return output.getvalue().encode("utf-8-sig")
+
+
+def profile():
+    st.caption("학습에 사용할 수 있는 인스타 웨딩 사진을 넣으세요. 사진은 분석 서버로 전송되며 인스타에서 자동 수집하지 않습니다.")
+    saved = st.file_uploader("이전에 저장한 스타일 프로필 (선택)", type=["json"])
+    if saved is not None:
+        try:
+            if saved.size > 100_000:
+                raise ValueError
+            return insta.fit(json.loads(saved.getvalue())["wss_v1"])
+        except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            st.error("프로필 형식이 올바르지 않습니다. 파일을 제거하고 다시 시도하세요.")
+            return None
+    refs = st.file_uploader("인스타 참고 사진 · 1~50장, 합계 100MB 이하",
+                            type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True)
+    if not refs:
+        return None
+    if len(refs) > 50 or sum(f.size for f in refs) > 100*1024**2:
+        st.error("참고 사진 수 또는 용량을 줄여주세요.")
+        return None
+    samples = []
+    cache = st.session_state.setdefault("_styles", {})
+    if len(cache) > 100:
+        cache.clear()
+    for f in refs:
+        data = f.getvalue()
+        key = hashlib.sha256(data).digest()
+        try:
+            if key not in cache:
+                cache[key] = inspect_image(f.name, data)["style"]
+            samples.append(cache[key])
+        except Exception as exc:
+            st.warning(f"{f.name} 참고 사진 분석 실패 · {exc}")
+    if not samples:
+        return None
+    bank = insta.fit(samples)
+    st.download_button("스타일 프로필 저장", json.dumps({"wss_v1": bank.tolist()}),
+                       "wedding_style.json", "application/json")
+    return bank
 
 
 def main():
@@ -161,13 +205,26 @@ def main():
     st.info("사전학습 YuNet은 얼굴의 위치를 감지합니다. 눈 감음, 감정, 인물의 관계 또는 사진의 예술성은 판단하지 않습니다.")
     left, middle, right = st.columns(3)
     with left:
-        mode = st.selectbox("선별 목적", ["인물 중심", "분위기 중심"])
+        mode = st.selectbox("선별 목적", ["인물 중심", "분위기 중심", "인스타 감성"])
     with middle:
         number = st.number_input("추천 사진 수", min_value=1, max_value=150, value=20)
-    with right:
-        suppress = st.checkbox("유사 사진 자동 제외(실험용)", value=False,
-                               help="평균 해시 오판으로 좋은 사진이 빠질 수 있어 기본값은 끔")
-    threshold = st.slider("유사도 임계값(중복 제외 선택 시 적용)", 0, 16, 4)
+    instagram = mode == "인스타 감성"
+    if instagram:
+        with right:
+            strength = ["약하게", "보통", "강하게"].index(
+                st.selectbox("비슷한 구도 제외", ["약하게", "보통", "강하게"], index=1))
+        st.subheader("01  원하는 스타일 학습")
+        bank = profile()
+        if bank is None:
+            st.info("참고 사진이나 저장된 프로필을 넣으면 후보 사진을 선택할 수 있습니다.")
+            return
+        st.caption(f"참고 패턴 {len(bank)}개 · 색감, 명암, 구도 일치도 80% + 기술 품질 20% · 유사 그룹당 최대 한 장")
+        st.subheader("02  추천받을 웨딩 사진")
+    else:
+        with right:
+            suppress = st.checkbox("유사 사진 자동 제외(실험용)", value=False,
+                                   help="평균 해시 오판으로 좋은 사진이 빠질 수 있어 기본값은 끔")
+        threshold = st.slider("유사도 임계값(중복 제외 선택 시 적용)", 0, 16, 4)
     st.caption("웹 데모: 사진은 분석을 위해 Streamlit 서버로 전송되며, 별도 데이터베이스나 디스크에 저장하는 기능은 없습니다. 실제 인물 사진은 당사자 동의를 받은 경우에만 업로드하세요.")
     files = st.file_uploader(
         "사진 업로드(JPG/PNG/WEBP) — 한 번에 50장까지",
@@ -199,6 +256,12 @@ def main():
             item["score"], _ = score_photo(item["focus"], item["brightness"], item["contrast"],
                                              item["boxes"], item["image_shape"], mode)
             item["reason"] = reasons(item)
+            if instagram:
+                item["quality"] = item["score"]
+                item["style_score"] = round(insta.match(item["style"], bank), 2)
+                item["score"] = round(.8*item["style_score"] + .2*item["quality"], 2)
+                item["reason"] = (f"스타일 {item['style_score']} · 품질 {item['quality']} · "
+                                  + item["reason"])
             records.append(item)
         except Exception as error:
             problems.append(f"{filename}: {type(error).__name__}: {error}")
@@ -207,7 +270,12 @@ def main():
         st.error("분석 실패: " + " | ".join(problems[:3]))
     if not records:
         return
-    ranked, chosen = select_photos(records, int(number), suppress, threshold)
+    if instagram:
+        ranked, chosen = insta.pick(records, int(number), strength)
+        hidden = sum(r["result"] == "유사 후보(검토)" for r in ranked)
+        st.caption(f"비슷한 사진 {hidden}장 제외 · 그룹이 적으면 요청한 수보다 적게 추천합니다.")
+    else:
+        ranked, chosen = select_photos(records, int(number), suppress, threshold)
     a, b, c, d = st.columns(4)
     a.metric("분석 성공", f"{len(records)}장")
     b.metric("추천", f"{len(chosen)}장")
@@ -221,6 +289,14 @@ def main():
             st.image(raw[item["filename"]], use_container_width=True)
             st.caption(f"{item['filename']} | {item['score']}/100점 | 감지 {item['face_count']}명")
             st.caption(item["reason"])
+            if instagram:
+                others = [r for r in ranked if r["representative"] == item["filename"]
+                          and r is not item]
+                if others:
+                    with st.expander(f"비슷한 사진 {len(others)}장 비교"):
+                        for row in others:
+                            st.image(raw[row["filename"]], use_container_width=True,
+                                     caption=f"{row['filename']} · {row['score']}점")
 
     with st.expander("🔎 YuNet 얼굴 위치/신뢰도 확인", expanded=True):
         target = st.selectbox("검토할 사진", [row["filename"] for row in ranked])
@@ -233,6 +309,8 @@ def main():
     display = pd.DataFrame([{key: row[key] for key in
                              ["filename", "score", "face_count", "face_confidence", "focus",
                               "brightness", "contrast", "reason", "result"]} for row in ranked])
+    if instagram:
+        display["그룹 대표"] = [r["representative"] for r in ranked]
     st.dataframe(display, use_container_width=True, hide_index=True)
 
     with st.expander("🧪 사람의 선택으로 추천 품질 평가 (포트폴리오용)"):
@@ -293,7 +371,7 @@ def main():
         z.writestr("portfolio_photo_report.csv", report)
     st.download_button("🗂️ 추천 사진 ZIP 다운로드", archive.getvalue(),
                        "portfolio_selected_photos.zip", "application/zip")
-    st.caption("포트폴리오 데모입니다. 사전학습 AI 모델을 활용하며, 모델 학습·감정/관계 인식을 수행하지 않습니다. 다수 사용자·대용량 실서비스를 위한 검증은 수행하지 않았습니다.")
+    st.caption("포트폴리오 데모입니다. 사전학습 AI 모델을 활용하며, 인스타 모드는 참고 사진의 특징을 비교합니다. 감정·관계는 판단하지 않습니다. 다수 사용자·대용량 실서비스를 위한 검증은 수행하지 않았습니다.")
 
 
 if __name__ == "__main__":
