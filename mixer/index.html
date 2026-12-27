@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#382e35;font:14px/1.55 'Pretendard','Noto Sans KR',sans-serif}
+main{padding:24px 28px;border:1px solid #eadede;border-radius:20px;background:linear-gradient(120deg,#fffafa,#fffcf7)}
+header,.line,.tools,.detail{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+small{color:#95606d;letter-spacing:2.2px;font-weight:700;font-size:11px}
+h2{margin:2px 0 0;font-size:22px;letter-spacing:-.7px}
+button{cursor:pointer;color:#644d56;background:#ffffffae;border:1px solid #e2d5d7;border-radius:24px;font:inherit;font-size:13px;padding:6px 13px}
+button:hover,button[aria-pressed=true]{background:#593e4b;color:white;border-color:#593e4b}
+#bar{display:flex;border-radius:10px;overflow:hidden;margin:20px 0 6px;height:36px}
+#bar div{display:grid;place-items:center;font-weight:700;font-size:13px;overflow:hidden;white-space:nowrap;box-shadow:inset 1px 0 #fffcfa}
+.detail{color:#75646e;font-size:13px}
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 36px;margin-top:18px}
+section{min-width:0}
+label{display:flex;align-items:center;gap:8px;font-weight:600}
+i{background:var(--tone);width:11px;height:11px;border-radius:50%}
+output{font-variant-numeric:tabular-nums;font-weight:700;min-width:38px;text-align:right}
+span{font-size:13px;color:#766673;min-width:38px;text-align:right}
+.line{gap:6px}label{margin-right:auto}
+.lock{display:grid;place-items:center;width:28px;height:28px;padding:0}
+svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+input{appearance:none;width:100%;height:28px;background:transparent;cursor:pointer;margin:2px 0;display:block;accent-color:var(--tone)}
+input::-webkit-slider-runnable-track{background:linear-gradient(to right,var(--tone) var(--pct),#eae3e5 var(--pct));height:7px;border-radius:5px}
+input::-webkit-slider-thumb{appearance:none;background:var(--tone);height:18px;width:18px;border:3px solid white;border-radius:50%;margin-top:-5.5px;box-shadow:0 1px 5px #58425055}
+input::-moz-range-track{background:#eae3e5;height:7px}
+input::-moz-range-progress{background:var(--tone);height:7px}
+input::-moz-range-thumb{background:var(--tone);border:3px solid white;border-radius:50%}
+input:disabled{opacity:.55;cursor:default}
+@media(max-width:650px){main{padding:16px}#grid{grid-template-columns:1fr;gap:7px}.tools{gap:5px}button{padding:6px 9px}h2{font-size:19px}}
+</style>
+<main>
+<header><div><small>ALBUM MIX</small><h2 id="title"></h2></div>
+<div class="tools"><button>추천 조합</button><button>골고루</button><button>야외 중심</button><button>영화처럼</button></div></header>
+<div id="bar" aria-hidden="true"></div>
+<div class="detail">막대를 움직이면 나머지 비율이 자동으로 맞춰져요. 자물쇠로 원하는 비율을 고정하세요.<b>합계 100%</b></div>
+<div id="grid"></div>
+<div class="detail" id="note" role="status"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), colors=['#dc9da8','#c28352','#d4af59','#609584','#696696','#394053'];
+const recipes=[[40,30,0,0,20,10],[17,17,17,17,16,16],[20,15,0,50,10,5],[10,10,15,0,45,20]];
+let weights, names, count, locked=Array(6).fill(false), start;
+function send(type,data={}){parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...data},'*')}
+function commit(){send('setComponentValue',{value:weights,dataType:'json'})}
+function split(n,v){
+ const sum=v.reduce((a,b)=>a+b,0);
+ if(!sum)return split(n,v.map(()=>1));
+ const out=v.map(x=>Math.floor(n*x/sum));
+ v.map((x,i)=>i).sort((i,j)=>(v[j]*n%sum)-(v[i]*n%sum)).slice(0,n-out.reduce((a,b)=>a+b,0)).forEach(i=>out[i]++);
+ return out
+}
+function draw(){
+ const qty=split(count,weights);
+ $('title').textContent='앨범 '+count+'장 구성';
+ $('bar').innerHTML=weights.map((x,i)=>'<div style="width:'+x+'%;background:'+colors[i]+';color:'+(i<3?'#36252c':'white')+'">'+(x*$('bar').clientWidth>=4300?x+'%':'')+'</div>').join('');
+ document.querySelectorAll('section').forEach((el,i)=>{
+ const input=el.querySelector('input'),btn=el.querySelector('button');
+ input.value=weights[i];input.disabled=locked[i];el.style.setProperty('--pct',weights[i]+'%');
+ el.querySelector('output').textContent=weights[i]+'%';el.querySelector('span').textContent=qty[i]+'장';
+ btn.setAttribute('aria-pressed',locked[i]);btn.querySelector('path').setAttribute('d',locked[i]?'M7 10V7a5 5 0 0110 0v3':'M7 10V7a5 5 0 0110 0');
+ });
+ document.querySelectorAll('.tools button').forEach((el,i)=>el.setAttribute('aria-pressed',String(recipes[i])===String(weights)));
+ $('note').textContent=locked.some(Boolean)?'고정한 비율은 유지됩니다. 위 조합을 선택하면 고정이 풀립니다.':'';
+}
+function init(){
+ names.forEach((name,i)=>{
+ const el=document.createElement('section');el.style.setProperty('--tone',colors[i]);
+ el.innerHTML='<div class="line"><label for="s'+i+'"><i></i>'+name+'</label><output></output><span></span><button class="lock" title="'+name+' 비율 고정" aria-label="'+name+' 비율 고정"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path/></svg></button></div><input type="range" min="0" max="100" id="s'+i+'">';
+ $('grid').append(el);
+ el.querySelector('button').onclick=()=>{locked[i]=!locked[i];draw()};
+ const input=el.querySelector('input');
+ input.onpointerdown=()=>start=weights.slice();
+ input.oninput=()=>{
+ const base=start||weights, rest=base.map((_,j)=>j).filter(j=>!locked[j]&&i!==j);
+ if(!rest.length){draw();$('note').textContent='다른 감성의 고정을 하나 풀어주세요.';return}
+ const available=100-base.reduce((s,x,j)=>s+(locked[j]?x:0),0);
+ weights[i]=Math.min(available,+input.value);
+ const vals=split(available-weights[i],rest.map(j=>base[j]));
+ rest.forEach((j,k)=>weights[j]=vals[k]);draw();
+ };
+ input.onchange=()=>{start=null;commit()};
+ input.onpointerup=input.onpointercancel=()=>start=null;
+ });
+ document.querySelectorAll('.tools button').forEach((btn,i)=>btn.onclick=()=>{weights=recipes[i].slice();locked.fill(false);draw();commit()});
+}
+window.addEventListener('message',e=>{
+ if(e.source!==parent||e.data.type!=='streamlit:render')return;
+ count=e.data.args.count;
+ if(!weights){weights=e.data.args.initial.slice();names=e.data.args.names;init()}
+ draw()
+});
+new ResizeObserver(()=>{send('setFrameHeight',{height:document.querySelector('main').offsetHeight+2})}).observe(document.querySelector('main'));
+send('componentReady',{apiVersion:1});
+</script></html>
