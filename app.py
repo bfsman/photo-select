@@ -197,6 +197,17 @@ def profile():
     return bank
 
 
+def mix_panel(count):
+    import streamlit.components.v1 as components
+    panel = components.declare_component("album_mix", path=str(Path(__file__).parent / "mixer"))
+    initial = st.session_state.get("mix_saved", insta.DEFAULT_MIX)
+    weights = panel(names=list(insta.PRESETS), count=count, initial=initial,
+                    default=initial, key="mix_controls")
+    insta.allocate(weights, count)
+    st.session_state["mix_saved"] = weights
+    return weights
+
+
 def main():
     st.set_page_config(page_title="웨딩사진 스마트 셀렉 | Portfolio V2", page_icon="💍", layout="wide")
     st.title("💍 웨딩사진 스마트 셀렉 · 웹 데모")
@@ -208,15 +219,19 @@ def main():
         mode = st.selectbox("선별 목적", ["인물 중심", "분위기 중심", "인스타 감성"])
     with middle:
         number = st.number_input("추천 사진 수", min_value=1, max_value=150, value=20)
+    mix = None
     instagram = mode == "인스타 감성"
     if instagram:
         with right:
             strength = ["약하게", "보통", "강하게"].index(
                 st.selectbox("비슷한 구도 제외", ["약하게", "보통", "강하게"], index=1))
         st.subheader("01  원하는 감성 선택")
-        preset = st.radio("스타일", [*insta.PRESETS, "내 참고 사진"], horizontal=True)
+        preset = st.radio("스타일", ["비율 조절", *insta.PRESETS, "내 참고 사진"], horizontal=True)
         bank = None
-        if preset in insta.PRESETS:
+        if preset == "비율 조절":
+            mix = mix_panel(int(number))
+            st.caption("예상 장수는 반올림 오차를 조정한 값입니다. 중복 제외 후 사진이 부족하면 같은 비율로 다시 나눕니다. 색감과 구도를 기준으로 원본을 선별합니다.")
+        elif preset in insta.PRESETS:
             st.caption(insta.PRESETS[preset] + "을 기준으로 고릅니다. 촬영 장소를 판별하거나 사진을 보정하지 않습니다.")
             st.caption("색감과 구도를 비교하는 실험용 설정입니다. 인스타 게시물로 학습한 모델이 아닙니다.")
         else:
@@ -265,6 +280,7 @@ def main():
             item["reason"] = reasons(item)
             if instagram:
                 item["quality"] = item["score"]
+            if instagram and mix is None:
                 item["preset"] = preset
                 item["style_score"] = (item["presets"][preset] if bank is None
                                        else round(insta.match(item["style"], bank), 2))
@@ -280,7 +296,16 @@ def main():
     if not records:
         return
     if instagram:
-        ranked, chosen = insta.pick(records, int(number), strength)
+        if mix is not None:
+            ranked, chosen = insta.pick_mix(records, int(number), strength, mix)
+            for row in ranked:
+                row["reason"] = (f"{row['preset']} {row['style_score']} · 품질 {row['quality']} · "
+                                 + row["reason"])
+            st.markdown(f"**실제 추천 {len(chosen)}장**")
+            st.write("　·　".join(f"{name} {sum(r['preset']==name for r in chosen)}장"
+                                for name, ratio in zip(insta.PRESETS, mix) if ratio))
+        else:
+            ranked, chosen = insta.pick(records, int(number), strength)
         hidden = sum(r["result"] == "유사 후보(검토)" for r in ranked)
         st.caption(f"비슷한 사진 {hidden}장 제외 · 그룹이 적으면 요청한 수보다 적게 추천합니다.")
     else:
@@ -319,6 +344,7 @@ def main():
                              ["filename", "score", "face_count", "face_confidence", "focus",
                               "brightness", "contrast", "reason", "result"]} for row in ranked])
     if instagram:
+        display["감성"] = [r["preset"] for r in ranked]
         display["그룹 대표"] = [r["representative"] for r in ranked]
     st.dataframe(display, use_container_width=True, hide_index=True)
 
