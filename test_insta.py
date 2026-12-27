@@ -69,3 +69,17 @@ class TestInsta(unittest.TestCase):
                          {'A':'필름·빈티지', 'B':'화이트톤 청순'})
         self.assertEqual(rows[2]['representative'], 'A')
         self.assertEqual(len(ranked), 3)
+
+
+class TestCandidateBatch(unittest.TestCase):
+    def test_upload_limits(self):
+        from types import SimpleNamespace
+        from app import batch_error
+
+        files = [SimpleNamespace(name=f'{n}.jpg', size=1024) for n in range(501)]
+        self.assertIsNone(batch_error(files[:500]))
+        self.assertIsNotNone(batch_error(files))
+        self.assertIsNotNone(batch_error([files[0], files[0]]))
+        files[0].size = 2 * 1024**3
+        self.assertIsNone(batch_error(files[:1]))
+        self.assertIsNotNone(batch_error(files[:2]))
