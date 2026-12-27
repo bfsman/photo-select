@@ -49,3 +49,23 @@ class TestInsta(unittest.TestCase):
                               ('호텔 웨딩', warm, cold), ('자연광 야외', green, dark),
                               ('시네마틱', dark, light), ('흑백 화보', dark, warm)]:
             self.assertGreater(yes[name], no[name], name)
+
+    def test_mix_rounding(self):
+        self.assertEqual(insta.allocate(insta.DEFAULT_MIX, 50), [20, 15, 0, 0, 10, 5])
+        for n in range(151):
+            q = insta.allocate(insta.DEFAULT_MIX, n)
+            self.assertEqual(sum(q), n)
+            self.assertEqual(q[2:4], [0, 0])
+        with self.assertRaises(ValueError):
+            insta.allocate([0]*6, 5)
+
+    def test_mix_global_assignment(self):
+        def row(name, x, a, b):
+            return dict(insta.features(scene(x), []), filename=name, quality=80,
+                        presets=dict(zip(insta.PRESETS, [a,b,0,0,0,0])))
+        rows = [row('A', 10, 100, 98), row('B', 78, 90, 4), row('copy', 10, 60, 70)]
+        ranked, chosen = insta.pick_mix(rows, 50, 1, [50,50,0,0,0,0])
+        self.assertEqual({r['filename']:r['preset'] for r in chosen},
+                         {'A':'필름·빈티지', 'B':'화이트톤 청순'})
+        self.assertEqual(rows[2]['representative'], 'A')
+        self.assertEqual(len(ranked), 3)
