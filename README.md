@@ -15,8 +15,20 @@ This project ranks photo candidates using manually designed sharpness, exposure,
 No model binary is committed. On first analysis, the app downloads the official MIT-licensed OpenCV Zoo YuNet 2023mar model to a temporary file and verifies its SHA-256 digest. Internet connectivity is needed for the initial download.
 
 ## Safety and limitations
-- This is a proof-of-concept, not a production photo processing service. Max 50 photos or 100MB per upload session.
+- This is a proof-of-concept, not a production photo processing service. Max 50 photos and 100MB per batch (references and candidates separately).
 - Uploading photos sends them to the Streamlit backend for analysis. Don't upload other people's photos without permission.
 - The app itself doesn't write uploaded images to a database or disk. Cloud hosting privacy, uptime, authentication and data handling must be evaluated before collecting real customer data.
 - Face-count matching previously measured on a limited synthetic dataset (Haar 7/19, YuNet 17/19) does not imply performance on arbitrary real wedding photos.
 - AI-assisted software development was used; the developer performed design decisions, debugging, model integration and local checks.
+
+
+## 인스타 감성 모드 (실험 기능)
+
+1. 선별 목적에서 **인스타 감성**을 선택합니다. 학습에 사용 가능한 참고 사진을 1~50장(합계 100MB 이하) 올립니다. 후보와 별도로 받습니다.
+2. 원하면 스타일 프로필을 JSON으로 저장합니다. 다음 실행 시 참고 사진 대신 업로드합니다. 원본과 파일명은 포함하지 않지만 구도와 얼굴 위치 요약이 포함되므로 비공개로 보관하세요.
+3. 후보 사진을 올리고 추천 수와 중복 제외 강도를 지정합니다. 비슷한 컷이 많이 남으면 강하게, 별개 장면까지 묶이면 약하게 바꾸세요. 대표 컷 아래에서 제외 후보를 확인할 수 있습니다.
+4. ZIP에는 추천 원본과 전체 결과 CSV가 포함됩니다. representative 열은 같은 그룹에서 채택한 대표 파일명입니다. 그룹 수가 부족하면 요청량을 채우지 않습니다.
+
+인스타그램 수집이나 사전 학습 데이터는 포함하지 않습니다. 사용자가 제공한 예시를 저장하는 최근접 이웃 방식입니다. Lab 색 분포, 명암 배치, 화면비, 윤곽 강도, 최대 두 얼굴 위치와 크기를 사용합니다. 가장 가까운 예시의 유사도와 최대 3개 이웃 평균을 7 대 3으로 합산합니다. 최종 점수는 스타일 80%, 기존 분위기 모드 품질 20%입니다. 높은 점수 순서로 이미 고른 대표들과 명암·윤곽·얼굴 배치를 비교합니다. 큰 크롭, 시점 변화, 유사 배경은 오판할 수 있습니다. 실제 웨딩 데이터에 대한 검증은 아직 필요합니다.
+
+로컬 실행은 Python 3.11에서 `pip install -r requirements.txt` 후 `streamlit run app.py`, 단위 검사는 `python -m unittest test_insta`로 진행합니다.
