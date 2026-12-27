@@ -1,6 +1,7 @@
 import unittest
 import numpy as np
 import insta
+import wedding_score as ws
 
 
 def scene(x, color=(220, 180, 140)):
@@ -62,7 +63,7 @@ class TestInsta(unittest.TestCase):
     def test_mix_global_assignment(self):
         def row(name, x, a, b):
             return dict(insta.features(scene(x), []), filename=name, quality=80,
-                        presets=dict(zip(insta.PRESETS, [a,b,0,0,0,0])))
+                        cards={k:dict(score=v,style_score=v) for k,v in zip(insta.PRESETS,[a,b])})
         rows = [row('A', 10, 100, 98), row('B', 78, 90, 4), row('copy', 10, 60, 70)]
         ranked, chosen = insta.pick_mix(rows, 50, 1, [50,50,0,0,0,0])
         self.assertEqual({r['filename']:r['preset'] for r in chosen},
@@ -83,3 +84,45 @@ class TestCandidateBatch(unittest.TestCase):
         files[0].size = 2 * 1024**3
         self.assertIsNone(batch_error(files[:1]))
         self.assertIsNotNone(batch_error(files[:2]))
+
+
+class TestWeddingScore(unittest.TestCase):
+    def setUp(self):
+        self.name = '화이트톤 청순'
+        self.row = dict(metrics={k:1 for k in ws.FIELDS}, auto_scene='',
+                        colors={self.name:1}, presets={self.name:100})
+
+    def test_caps(self):
+        self.assertEqual([sum(g.values()) for g in ws.CAPS.values()], [35,30,20,15])
+        self.assertEqual(ws.calculate(self.row,self.name)['score'],100)
+        self.assertEqual(ws.calculate(self.row,self.name,0)['score'],95)
+        for group in ws.CAPS.values():
+            for field, points in group.items():
+                if field in ws.CAPS['감성']:
+                    continue
+                row = dict(self.row, metrics=dict(self.row['metrics'], **{field:0}))
+                self.assertEqual(ws.calculate(row,self.name,1)['score'],100-points)
+
+    def test_exceptions(self):
+        self.row['metrics']['눈 상태']=0
+        self.assertEqual(ws.calculate(self.row,self.name)['score'],90)
+        for scene in ['키스 추정','뒷모습 추정','실루엣 추정']:
+            card = ws.calculate(dict(self.row,auto_scene=scene),self.name)
+            self.assertEqual(card['score'],100)
+            self.assertIsNone(card['눈 상태'])
+        self.assertEqual(ws.calculate(self.row,self.name,manual=True)['score'],100)
+
+    def test_no_face(self):
+        for field in ws.CAPS['인물']:
+            self.row['metrics'][field]=None
+        card=ws.calculate(self.row,self.name)
+        self.assertEqual(card['score'],100)
+        self.assertIsNone(card['인물'])
+
+    def test_score_before_dedup(self):
+        rows=[]
+        for i in (0,1):
+            self.row['metrics']['눈 상태']=i
+            rows.append(dict(insta.features(scene(16),[]),filename=str(i),
+                             **ws.calculate(self.row,self.name)))
+        self.assertEqual(insta.pick(rows,2,1)[1],[rows[1]])
