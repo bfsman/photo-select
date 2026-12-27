@@ -112,3 +112,59 @@ def preset_scores(lab, grid, aspect):
         "흑백 화보": .65*near(chroma, 0, 5) + .35*strong,
     }
     return {name: round(float(score)*100, 2) for name, score in scores.items()}
+
+
+DEFAULT_MIX = [40, 30, 0, 0, 20, 10]
+
+
+def allocate(weights, count):
+    """Largest remainder with ties resolved in display order."""
+    if (len(weights) != len(PRESETS) or any(type(w) is not int or w < 0 for w in weights)
+            or sum(weights) != 100):
+        raise ValueError("감성 비율의 합은 100%여야 합니다.")
+    parts = [w*count // 100 for w in weights]
+    order = sorted(range(len(weights)), key=lambda i: -(weights[i]*count % 100))
+    for i in order[:count-sum(parts)]:
+        parts[i] += 1
+    return parts
+
+
+def pick_mix(records, count, strength, weights):
+    from scipy.optimize import linear_sum_assignment
+
+    # Merge overlapping matches so no similar pair can occupy two slots.
+    groups = []
+    for row in sorted(records, key=lambda r: r['filename']):
+        merged, remaining = [row], []
+        for group in groups:
+            if any(similar(row, other, strength) for other in group):
+                merged.extend(group)
+            else:
+                remaining.append(group)
+        groups = remaining + [merged]
+
+    quotas = allocate(weights, min(count, len(groups)))
+    slots = [name for name, n in zip(PRESETS, quotas) for _ in range(n)]
+    if not slots:
+        return [], []
+
+    def score(row, name):
+        return round(.8*row['presets'][name] + .2*row['quality'], 2)
+
+    candidates = [{name: max(group, key=lambda r: (score(r, name), r['presets'][name]))
+                   for name in set(slots)} for group in groups]
+    values = [[score(best[name], name) for name in slots] for best in candidates]
+    rows, cols = linear_sum_assignment(values, maximize=True)
+    assignments = dict(zip(rows, cols))
+    for i, group in enumerate(groups):
+        selected = i in assignments
+        name = slots[assignments[i] if selected else int(np.argmax(values[i]))]
+        winner = candidates[i][name]
+        for row in group:
+            result = "추천" if selected else "추천 수량 초과"
+            if row is not winner:
+                result = "유사 후보(검토)"
+            row.update(preset=name, style_score=row['presets'][name], score=score(row, name),
+                       result=result, representative=winner['filename'])
+    ranked = sorted(records, key=lambda r: (-r['score'], r['filename']))
+    return ranked, [r for r in ranked if r['result'] == '추천']
