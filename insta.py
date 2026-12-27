@@ -30,7 +30,8 @@ def features(rgb, boxes):
     style = np.r_[tone.ravel(), ((layout-light.mean())/55).ravel(),
                   np.clip(np.log(w/h), -2, 2)*2, np.log1p(grad.mean()),
                   (face_grid/[.32, .32, .18]).ravel()]
-    return dict(presets=preset_scores(lab, grid, w/h), style=style, light_map=unit(grid-grid.mean()), edges=unit(edges),
+    presets, colors = preset_scores(lab, grid, w/h)
+    return dict(presets=presets, colors=colors, style=style, light_map=unit(grid-grid.mean()), edges=unit(edges),
                 faces=face_grid, aspect=w/h, gray_grid=grid)
 
 
@@ -111,7 +112,9 @@ def preset_scores(lab, grid, aspect):
         "시네마틱": .35*near(lo, 20, 30) + .3*strong + .2*near(mid, 92, 45) + .15*min(1, aspect/1.78),
         "흑백 화보": .65*near(chroma, 0, 5) + .35*strong,
     }
-    return {name: round(float(score)*100, 2) for name, score in scores.items()}
+    colors = dict(zip(PRESETS, [near(chroma,6,13), .6*warm+.4*near(chroma,18,14),
+                                warm, min(1,outdoors/.25), near(chroma,18,16), near(chroma,0,5)]))
+    return {name: round(float(score)*100, 2) for name, score in scores.items()}, colors
 
 
 DEFAULT_MIX = [40, 30, 0, 0, 20, 10]
@@ -149,9 +152,9 @@ def pick_mix(records, count, strength, weights):
         return [], []
 
     def score(row, name):
-        return round(.8*row['presets'][name] + .2*row['quality'], 2)
+        return row['cards'][name]['score']
 
-    candidates = [{name: max(group, key=lambda r: (score(r, name), r['presets'][name]))
+    candidates = [{name: max(group, key=lambda r: (score(r, name), r['cards'][name]['style_score']))
                    for name in set(slots)} for group in groups]
     values = [[score(best[name], name) for name in slots] for best in candidates]
     rows, cols = linear_sum_assignment(values, maximize=True)
@@ -164,7 +167,7 @@ def pick_mix(records, count, strength, weights):
             result = "추천" if selected else "추천 수량 초과"
             if row is not winner:
                 result = "유사 후보(검토)"
-            row.update(preset=name, style_score=row['presets'][name], score=score(row, name),
+            row.update(row['cards'][name], preset=name,
                        result=result, representative=winner['filename'])
     ranked = sorted(records, key=lambda r: (-r['score'], r['filename']))
     return ranked, [r for r in ranked if r['result'] == '추천']
