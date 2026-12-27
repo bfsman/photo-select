@@ -2,12 +2,27 @@
 
 Python · Streamlit · OpenCV · pretrained YuNet · NumPy · Pandas
 
-This project ranks photo candidates using manually designed sharpness, exposure, contrast and face-presence/relative-size scores. It does **not** infer beauty, eyes closed, emotion, relationships or artistic quality. The **atmosphere** scoring mode is a quality-weighting preset, not an emotion recognition model.
+## V3 실행과 배점
+
+Windows에서는 Python 3.11 또는 3.12 64비트와 py 실행기를 설치한 뒤 압축을 풀고 run_windows.bat을 실행하세요. 프로젝트 내 .venv-wss3에 의존성을 설치합니다. 다른 환경에서는 새 가상환경에서 python -m pip install -r requirements.txt 후 python -m streamlit run app.py를 실행하세요. 기존 opencv-python-headless와 opencv-contrib-python을 같은 환경에 설치하지 마세요. 첫 분석에는 OpenCV YuNet과 Google MediaPipe Face Landmarker 및 Pose Landmarker Lite를 내려받을 인터넷 연결이 필요합니다. 모델 파일의 SHA-256을 확인한 뒤 로컬 임시 폴더에 캐시합니다.
+
+기본 인스타 감성 모드의 단일 스타일, 비율 조절, 내 참고 사진에 공통으로 적용합니다. 인물 중심과 분위기 중심은 비교용 기존 점수를 유지합니다.
+
+| 영역 | 배점 | 측정 방법 |
+| --- | ---: | --- |
+| 인물 | 35 | 눈 감김 추정 10, 입 모양 균형 10, 각도 5, 화면상의 다리와 몸통 비율 5, 얼굴 선명도 5 |
+| 감성 | 30 | 선호 감성 15, 색감 10, 참고 사진 5 |
+| 구도 | 20 | 인물 배치 5, 배경 윤곽 밀도 5, 어깨·골반 정렬 및 두 인물 거리 5, 얼굴·관절의 화면 경계 접근과 관절 가시성 5 |
+| 품질 | 15 | 선명도 5, 노출 5, 대비 5 |
+
+눈 감김은 측정 가능한 얼굴 최대 2명 중 낮은 점수를 사용합니다. 키스는 입술 간 거리, 뒷모습은 어깨 방향과 얼굴 미측정, 실루엣은 전경과 배경 밝기로 추정합니다. 자동 예외 또는 수동 지정은 눈·표정·각도·얼굴 선명도를 제외합니다. 실루엣 자동 예외는 노출도 제외합니다. 의도나 감정, 실제 신체 치수, 장애물 종류는 판별하지 않습니다. 표정, 자세와 가림은 보조 지표이며 작은 얼굴과 옆모습에서 오판할 수 있습니다.
+
+점수표와 CSV의 세부 항목은 환산 전입니다. 미측정 항목은 비우고 나머지 항목의 비중을 같은 영역 안에서 늘립니다. 해당 영역 전체를 측정할 수 없으면 나머지 영역을 100점으로 환산합니다. 참고 사진이 없으면 선호 감성 18점과 색감 12점으로 환산합니다. 내 참고 사진 모드에서는 전체 유사도를 선호 감성과 참고 사진 항목에, 색 분포 유사도를 색감 항목에 적용합니다. CSV의 style_score와 quality는 해당 영역의 100점 환산값입니다. 사람의 라벨은 평가에만 사용합니다.
 
 ## Deploy on Streamlit Community Cloud
 - Go to https://share.streamlit.io → Create app → Yup, I have an app.
 - Repository: `bfsman/photo-select`
-- Branch: `main`
+- Branch: `feature/instagram-select`
 - Main file path: `app.py`
 - **Advanced settings: Python 3.11** (important for pinned dependencies).
 - Click Deploy, then test the generated .streamlit.app URL with 2–5 non-sensitive, personally owned images.
@@ -29,7 +44,7 @@ No model binary is committed. On first analysis, the app downloads the official 
 3. 후보 사진을 올리고 추천 수와 중복 제외 강도를 지정합니다. 비슷한 컷이 많이 남으면 강하게, 별개 장면까지 묶이면 약하게 바꾸세요. 대표 컷 아래에서 제외 후보를 확인할 수 있습니다.
 4. ZIP에는 추천 원본과 전체 결과 CSV가 포함됩니다. representative 열은 같은 그룹에서 채택한 대표 파일명입니다. 그룹 수가 부족하면 요청량을 채우지 않습니다.
 
-인스타그램 수집이나 사전 학습 데이터는 포함하지 않습니다. 사용자가 제공한 예시를 저장하는 최근접 이웃 방식입니다. Lab 색 분포, 명암 배치, 화면비, 윤곽 강도, 최대 두 얼굴 위치와 크기를 사용합니다. 가장 가까운 예시의 유사도와 최대 3개 이웃 평균을 7 대 3으로 합산합니다. 최종 점수는 스타일 80%, 기존 분위기 모드 품질 20%입니다. 높은 점수 순서로 이미 고른 대표들과 명암·윤곽·얼굴 배치를 비교합니다. 큰 크롭, 시점 변화, 유사 배경은 오판할 수 있습니다. 실제 웨딩 데이터에 대한 검증은 아직 필요합니다.
+인스타그램 수집이나 사전 학습 데이터는 포함하지 않습니다. 사용자가 제공한 예시를 저장하는 최근접 이웃 방식입니다. Lab 색 분포, 명암 배치, 화면비, 윤곽 강도, 최대 두 얼굴 위치와 크기를 사용합니다. 가장 가까운 예시의 유사도와 최대 3개 이웃 평균을 7 대 3으로 합산합니다. 최종 점수는 위 V3 배점을 적용합니다. 높은 점수 순서로 이미 고른 대표들과 명암·윤곽·얼굴 배치를 비교합니다. 큰 크롭, 시점 변화, 유사 배경은 오판할 수 있습니다. 실제 웨딩 데이터에 대한 검증은 아직 필요합니다.
 
 로컬 실행은 Python 3.11에서 `pip install -r requirements.txt` 후 `streamlit run app.py`, 단위 검사는 `python -m unittest test_insta`로 진행합니다.
 
