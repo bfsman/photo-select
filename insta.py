@@ -30,7 +30,7 @@ def features(rgb, boxes):
     style = np.r_[tone.ravel(), ((layout-light.mean())/55).ravel(),
                   np.clip(np.log(w/h), -2, 2)*2, np.log1p(grad.mean()),
                   (face_grid/[.32, .32, .18]).ravel()]
-    return dict(style=style, light_map=unit(grid-grid.mean()), edges=unit(edges),
+    return dict(presets=preset_scores(lab, grid, w/h), style=style, light_map=unit(grid-grid.mean()), edges=unit(edges),
                 faces=face_grid, aspect=w/h, gray_grid=grid)
 
 
@@ -76,3 +76,39 @@ def pick(records, count, strength):
             row.update(result="추천" if len(winners) <= count else "추천 수량 초과",
                        representative=row['filename'])
     return ranked, winners[:count]
+
+
+PRESETS = {
+    "화이트톤 청순": "밝고 부드러운 빛과 옅은 색감",
+    "필름·빈티지": "따뜻한 색감과 부드러운 그림자",
+    "호텔 웨딩": "금빛 조명과 좌우 균형, 뚜렷한 명암",
+    "자연광 야외": "맑은 밝기와 초록빛 또는 푸른 배경",
+    "시네마틱": "깊은 그림자와 강한 명암, 가로 구도",
+    "흑백 화보": "무채색과 풍부한 명암",
+}
+
+
+def preset_scores(lab, grid, aspect):
+    """Visual heuristics only. No venue detection or image editing."""
+    l, a, b = cv2.split(lab)
+    a, b = a-128, b-128
+    lo, mid, hi = np.percentile(l, [10, 50, 90])
+    chroma = np.hypot(a, b).mean()
+    outdoors = np.mean((a < -7) | ((b < -9) & (a < 6)))
+    imbalance = np.abs(grid-grid[:, ::-1]).mean()
+
+    def near(value, target, width):
+        return float(np.exp(-.5*((value-target)/width)**2))
+
+    warm = near(b.mean(), 13, 10)
+    strong = near(hi-lo, 175, 65)
+    soft = near(hi-lo, 95, 55)
+    scores = {
+        "화이트톤 청순": .45*near(mid, 208, 42) + .30*near(chroma, 6, 13) + .25*soft,
+        "필름·빈티지": .4*warm + .25*near(lo, 65, 38) + .2*soft + .15*near(chroma, 18, 14),
+        "호텔 웨딩": .3*warm + .25*near(imbalance, 0, 36) + .25*strong + .2*near(mid, 115, 47),
+        "자연광 야외": .4*min(1, outdoors/.25) + .35*near(mid, 175, 48) + .25*near(hi, 230, 36),
+        "시네마틱": .35*near(lo, 20, 30) + .3*strong + .2*near(mid, 92, 45) + .15*min(1, aspect/1.78),
+        "흑백 화보": .65*near(chroma, 0, 5) + .35*strong,
+    }
+    return {name: round(float(score)*100, 2) for name, score in scores.items()}
